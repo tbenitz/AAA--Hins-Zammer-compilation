@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Pro Drive Audio Player</title>
+    <style>
+        :root { --bg: #0f172a; --panel: #1e293b; --accent: #38bdf8; --text: #f1f5f9; }
+        body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+        .player { width: 450px; background: var(--panel); padding: 30px; border-radius: 24px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); border: 1px solid rgba(255,255,255,0.1); }
+        #canvas { width: 100%; height: 100px; background: rgba(0,0,0,0.3); border-radius: 12px; margin-bottom: 20px; }
+        .track-info { text-align: center; margin-bottom: 20px; }
+        .track-name { font-size: 1.1rem; font-weight: 700; margin-bottom: 4px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .controls { display: flex; flex-direction: column; gap: 20px; }
+        .main-btns { display: flex; justify-content: space-evenly; align-items: center; }
+        button { background: none; border: 2px solid var(--accent); color: var(--accent); padding: 12px 20px; border-radius: 50px; cursor: pointer; font-weight: 800; transition: 0.2s; min-width: 60px; }
+        button:hover { background: var(--accent); color: var(--bg); }
+        .playlist { max-height: 180px; overflow-y: auto; margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 10px; }
+        .playlist-item { padding: 10px; cursor: pointer; border-radius: 8px; font-size: 0.85rem; transition: 0.2s; opacity: 0.7; }
+        .playlist-item:hover { background: rgba(56, 189, 248, 0.1); opacity: 1; }
+        .active-track { background: var(--accent) !important; color: var(--bg); font-weight: bold; opacity: 1; }
+        input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div class="player">
+    <canvas id="canvas"></canvas>
+    
+    <div class="track-info">
+        <div class="track-name" id="now-playing">Connecting...</div>
+    </div>
+    
+    <div class="controls">
+        <div class="main-btns">
+            <button onclick="prev()">⏮</button>
+            <button onclick="togglePlay()" id="playBtn">PLAY</button>
+            <button onclick="next()">⏭</button>
+        </div>
+
+        <input type="range" id="seek" value="0" max="100" oninput="seekAudio()">
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem;">
+            <span>VOL <input type="range" id="volume" min="0" max="1" step="0.01" style="width: 80px;" oninput="updateVol()" value="0.8"></span>
+            <span id="loop-btn" onclick="toggleLoop()" style="cursor:pointer; padding: 5px 10px; border: 1px solid; border-radius: 5px;">LOOP: OFF</span>
+        </div>
+    </div>
+
+    <div class="playlist" id="playlist"></div>
+</div>
+
+<script>
+    const BRIDGE_URL = "https://script.google.com/macros/s/AKfycby5k7sNo-RWqpKs476Rzxj_JhMCRFO5qmWTBV38IcLlreS5GabdOEgbdB_14KIEbUcP0Q/exec"; 
+    const FOLDER_ID = "1pS9tD-d82zkabEXl2PVFyrdVU3alqZI5";
+
+    let tracks = [];
+    let currentIndex = 0;
+    const audio = new Audio();
+    // CRITICAL: Set this to anonymous for the visualizer to work with external links
+    audio.crossOrigin = "anonymous";
+    
+    let audioCtx, analyser, dataArray, source;
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    async function fetchPlaylist() {
+        try {
+            const response = await fetch(`${BRIDGE_URL}?id=${FOLDER_ID}`);
+            tracks = await response.json();
+            renderPlaylist();
+            if(tracks.length > 0) {
+                loadTrack(0, false);
+            }
+        } catch (e) {
+            document.getElementById('now-playing').innerText = "Fetch Error";
+        }
+    }
+
+    function renderPlaylist() {
+        const container = document.getElementById('playlist');
+        container.innerHTML = tracks.map((t, i) => `
+            <div class="playlist-item ${i===currentIndex?'active-track':''}" onclick="loadTrack(${i})">
+                ${t.name}
+            </div>
+        `).join('');
+    }
+
+    function loadTrack(index, autoPlay = true) {
+        currentIndex = index;
+        const track = tracks[index];
+        
+        // Use the Drive "open" link which is more reliable for audio objects
+        audio.src = `https://docs.google.com/uc?export=download&id=${track.id}`;
+        
+        document.getElementById('now-playing').innerText = track.name;
+        renderPlaylist();
+        
+        if(autoPlay) {
+            // Attempt to play immediately
+            const playPromise = audio.play();
+            if (playPromise !== undefined) {
+                playPromise.then(_ => {
+                    document.getElementById('playBtn').innerText = "PAUSE";
+                    setupVisualizer();
+                }).catch(error => {
+                    console.log("Autoplay prevented. Click Play.");
+                    document.getElementById('playBtn').innerText = "PLAY";
+                });
+            }
+        }
+    }
+
+    function setupVisualizer() {
+        // Only initialize once
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioCtx.createAnalyser();
+            source = audioCtx.createMediaElementSource(audio);
+            source.connect(analyser);
+            analyser.connect(audioCtx.destination);
+            analyser.fftSize = 128;
+            dataArray = new Uint8Array(analyser.frequencyBinCount);
+            draw();
+        }
+    }
+
+    function draw() {
+        requestAnimationFrame(draw);
+        analyser.getByteFrequencyData(dataArray);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const barWidth = (canvas.width / dataArray.length) * 2;
+        dataArray.forEach((val, i) => {
+            const barHeight = val / 2;
+            ctx.fillStyle = `hsl(199, 89%, ${40 + (val/5)}%)`;
+            ctx.fillRect(i * barWidth, canvas.height - barHeight, barWidth - 2, barHeight);
+        });
+    }
+
+    function togglePlay() {
+        if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        
+        if (audio.paused) { 
+            audio.play(); 
+            document.getElementById('playBtn').innerText = "PAUSE"; 
+            setupVisualizer();
+        } else { 
+            audio.pause(); 
+            document.getElementById('playBtn').innerText = "PLAY"; 
+        }
+    }
+
+    function next() { loadTrack((currentIndex + 1) % tracks.length); }
+    function prev() { loadTrack((currentIndex - 1 + tracks.length) % tracks.length); }
+    function updateVol() { audio.volume = document.getElementById('volume').value; }
+    function toggleLoop() { audio.loop = !audio.loop; document.getElementById('loop-btn').innerText = `LOOP: ${audio.loop ? 'ON' : 'OFF'}`; }
+    
+    audio.ontimeupdate = () => { document.getElementById('seek').value = (audio.currentTime / audio.duration) * 100 || 0; };
+    function seekAudio() { audio.currentTime = (document.getElementById('seek').value / 100) * audio.duration; }
+    audio.onended = () => { if(!audio.loop) next(); };
+
+    // Initial load
+    fetchPlaylist();
+</script>
+</body>
+</html>
